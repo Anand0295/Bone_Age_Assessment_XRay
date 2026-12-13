@@ -38,3 +38,7 @@ Because boys and girls mature at different skeletal rates and X-rays arrive in v
 - Domain: Pediatric Radiology
 
 This project implements aspect-preserving preprocessing, sex-conditioned deep regression, generalization auditing, and a clean Streamlit web app without hosting licensed X-rays on GitHub.
+
+## Live App
+
+- https://boneageassessmentxray-ccwgxpl7exh8dappjmcxvm.streamlit.app

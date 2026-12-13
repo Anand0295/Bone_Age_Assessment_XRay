@@ -1,0 +1,16 @@
+# Never upload licensed medical X-rays or raw datasets
+data/
+*.png
+*.jpg
+*.jpeg
+*.csv
+*.zip
+
+# Large raw checkpoints & caches (bone_age_bundle.pkl is tracked for Streamlit Cloud)
+*.pt
+*.pth
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store

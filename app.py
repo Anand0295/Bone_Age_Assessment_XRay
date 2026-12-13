@@ -8,8 +8,8 @@ import numpy as np
 import streamlit as st
 import torch
 
-from preprocessing import pad_and_resize_hand, to_model_tensor
-from train_model import BUNDLE_PATH, BoneAgeNet
+from preprocessing import encode_sex, pad_and_resize_hand, to_model_tensor, validate_xray_image
+from train_model import BUNDLE_PATH, BoneAgeNet, predict_boneage_with_uncertainty
 
 st.set_page_config(
     page_title="Bone Age Assessment",
@@ -19,24 +19,27 @@ st.set_page_config(
 
 @st.cache_resource
 def load_boneage_model():
-    """Load BoneAgeNet checkpoint and normalization statistics from bone_age_bundle.pkl."""
+    """Load BoneAgeNet checkpoint, sex OneHotEncoder, and stats from bone_age_bundle.pkl."""
     bundle_path = Path(BUNDLE_PATH)
     mean, std, img_size = 127.3, 41.2, 256
+    sex_encoder = None
 
     if bundle_path.exists():
         with open(bundle_path, "rb") as f:
             bundle = pickle.load(f)
-        model = BoneAgeNet(pretrained=False)
+        sex_dim = int(bundle.get("sex_dim", 2))
+        model = BoneAgeNet(pretrained=False, sex_dim=sex_dim)
         state_fp32 = {k: v.float() for k, v in bundle["model_state"].items()}
         model.load_state_dict(state_fp32)
         mean = float(bundle.get("mean", mean))
         std = float(bundle.get("std", std))
         img_size = int(bundle.get("image_size", img_size))
+        sex_encoder = bundle.get("sex_encoder")
     else:
-        model = BoneAgeNet(pretrained=True)
+        model = BoneAgeNet(pretrained=True, sex_dim=2)
 
     model.eval()
-    return model, mean, std, img_size
+    return model, mean, std, img_size, sex_encoder
 
 
 def _make_demo_hand() -> np.ndarray:
@@ -50,7 +53,7 @@ def _make_demo_hand() -> np.ndarray:
     return img
 
 
-model, mean, std, img_size = load_boneage_model()
+model, mean, std, img_size, sex_encoder = load_boneage_model()
 
 with st.sidebar:
     st.title("Bone Age Assessment")
@@ -91,22 +94,32 @@ with st.container(border=True):
         st.image(padded_gray, caption=f"Square-padded & resized ({img_size}x{img_size})", clamp=True)
 
     with col_in:
-        if st.button("Predict Bone Age", type="primary"):
+        valid_xray, xray_reason = validate_xray_image(padded_gray)
+        if not valid_xray:
+            st.warning(f"Input blocked from inference: {xray_reason}")
+        elif st.button("Predict Bone Age", type="primary"):
             x = torch.from_numpy(to_model_tensor(padded_gray)).unsqueeze(0).float()
             male_val = 1.0 if sex_choice == "Male" else 0.0
-            male_t = torch.tensor([[male_val]], dtype=torch.float32)
-            with torch.no_grad():
-                pred_norm = float(model(x, male_t).squeeze().item())
-            pred_months = max(0.0, pred_norm * std + mean)
+            if sex_encoder is not None:
+                sex_arr = encode_sex(sex_encoder, [male_val])
+            else:
+                sex_arr = np.array([[1.0 - male_val, male_val]], dtype=np.float32)
+            sex_t = torch.from_numpy(sex_arr).float()
+            pred_months, pred_std = predict_boneage_with_uncertainty(model, x, sex_t, mean, std, n_mc=6)
             st.session_state["bone_pred"] = pred_months
+            st.session_state["bone_std"] = pred_std
 
         if "bone_pred" in st.session_state:
             months = st.session_state["bone_pred"]
+            pred_std = st.session_state.get("bone_std", 0.0)
             years = months / 12.0
             m1, m2 = st.columns(2)
             m1.metric("Bone Age (Months)", f"{months:.1f}")
             m2.metric("Bone Age (Years)", f"{years:.1f}")
-            if chronological_age > 0:
+            st.write(f"Model stability (MC-Dropout uncertainty): **± {pred_std:.1f} months**")
+            if pred_std >= 12.0:
+                st.warning("High predictive uncertainty detected — confirm left-hand X-ray positioning and contrast.")
+            elif chronological_age > 0:
                 diff = months - chronological_age
                 st.write(
                     f"Difference vs. actual age ({chronological_age} months): **{diff:+.1f} months**"

@@ -5,9 +5,42 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import OneHotEncoder
 
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+
+
+def build_sex_encoder(df: pd.DataFrame) -> ColumnTransformer:
+    """Build and fit a ColumnTransformer + OneHotEncoder for categorical biological sex."""
+    sex_df = pd.DataFrame({"sex_label": np.where(df["male"].astype(float) >= 0.5, "Male", "Female")})
+    ct = ColumnTransformer(
+        transformers=[("sex_ohe", OneHotEncoder(categories=[["Female", "Male"]], sparse_output=False, handle_unknown="ignore"), ["sex_label"])],
+        remainder="drop",
+    )
+    ct.fit(sex_df)
+    return ct
+
+
+def encode_sex(encoder: ColumnTransformer, male_values) -> np.ndarray:
+    """Transform boolean/float male indicator(s) into a (N, 2) one-hot matrix [Female, Male]."""
+    arr = np.asarray(male_values, dtype=float).ravel()
+    sex_df = pd.DataFrame({"sex_label": np.where(arr >= 0.5, "Male", "Female")})
+    return encoder.transform(sex_df).astype(np.float32)
+
+
+def validate_xray_image(img_gray: np.ndarray) -> tuple[bool, str]:
+    """Reject blank, uniform, or saturated images so the network does not hallucinate bone age."""
+    if img_gray is None or img_gray.ndim != 2:
+        return False, "Input image could not be decoded as a grayscale radiograph."
+    std_val = float(np.std(img_gray))
+    mean_val = float(np.mean(img_gray))
+    if std_val < 8.0:
+        return False, "Image contrast variance is too low for skeletal assessment (blank/flat upload)."
+    if mean_val < 5.0 or mean_val > 245.0:
+        return False, "Radiograph exposure is out of range (nearly all dark or saturated white)."
+    return True, "Valid grayscale X-ray input."
 
 
 def load_boneage_csv(csv_path: str | Path) -> tuple[pd.DataFrame, float, float]:
